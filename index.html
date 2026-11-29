@@ -1097,7 +1097,12 @@ function moveNpcs() {
   G.npcs.forEach(n => {
     if (n.host >= 0) return;
     let steps = 1 + rnd(3), prev = -1;
-    for (let s = 0; s < steps; s++) { const links = nextCells(n.cell, prev); if (!links.length) break; prev = n.cell; const nx = pick(links); n.face = UI.facing(cell(nx)[0] - cell(n.cell)[0], cell(nx)[1] - cell(n.cell)[1]); n.cell = nx; }
+    for (let s = 0; s < steps; s++) {
+      let links = nextCells(n.cell, prev); if (!links.length) break;
+      // 不走進已有道路道具（路障／地雷／炸彈）或其他 NPC 的格子，避免兩個實體疊在同一格、互相遮住
+      const free = links.filter(ci => !G.roadItems[ci] && !G.npcs.some(m => m !== n && m.host < 0 && m.cell === ci)); if (!free.length) break; links = free;
+      prev = n.cell; const nx = pick(links); n.face = UI.facing(cell(nx)[0] - cell(n.cell)[0], cell(nx)[1] - cell(n.cell)[1]); n.cell = nx;
+    }
   });
 }
 function removeNpc(n) { const i = G.npcs.indexOf(n); if (i >= 0) G.npcs.splice(i, 1); }
@@ -1990,7 +1995,8 @@ async function useItemMenu(p) {
   if (sel === null || sel === undefined) return;
   if (await useItem(p, sel)) { consumeItem(p, sel); log(`${p.name} 使用 ${ITEMS[sel].name}`); }
 }
-function nearbyRoad(p, maxDist) { const c = cell(p.pos); return MAP.cells.map((x, i) => i).filter(i => i > 0 && i !== p.pos && !isHolding(i) && Math.hypot(cell(i)[0] - c[0], cell(i)[1] - c[1]) <= maxDist && !G.roadItems[i] && !alivePlayers().some(q => q.pos === i) && cellKind(i) !== 4 && cellKind(i) !== 5); }
+/** 可放置道路道具的格子：排除已有道具、神明／禮物／寶箱等 NPC 所在格（原版道具與 NPC 同屬一張實體表，一格只能有一個），以及有人站著的格 */
+function nearbyRoad(p, maxDist) { const c = cell(p.pos); return MAP.cells.map((x, i) => i).filter(i => i > 0 && i !== p.pos && !isHolding(i) && Math.hypot(cell(i)[0] - c[0], cell(i)[1] - c[1]) <= maxDist && !G.roadItems[i] && !G.npcs.some(n => n.cell === i && n.host < 0) && !alivePlayers().some(q => q.pos === i) && cellKind(i) !== 4 && cellKind(i) !== 5); }
 async function useItem(p, id) {
   Voice.item(p, id);
   const fail = async (t) => { if (p.human) await UI.msg(t); return false; };
@@ -2343,8 +2349,8 @@ const AI = {
           if (c && !c.owner && p.cash + p.deposit > 10000 && !p.turtle && !p.status.stay && CD(c)[3] * idx > p.cash) return { cell: ci };
           if (l && !l.owner && (this.myOnStreet(p, l) >= 2 || l.level > 0) && p.cash + p.deposit > 10000 && !p.turtle && !p.status.stay && LD(l)[3] * idx > p.cash) return { cell: ci }; }
         let best = null, br = 6000 * idx; for (const ci of this.around(p, 6)) { const l = landAt(ci); if (l && l.owner === p.id + 1 && !G.roadItems[ci]) { const r = rentOf(l, p.id); if (r > br) { br = r; best = ci; } } } return best ? { cell: best } : null; }
-      case 2: { const cands = this.around(p, 6).filter(ci => { if (G.roadItems[ci] || ci === p.pos) return false; const x = landAt(ci) || commAt(ci); return x && x.owner && x.owner !== p.id + 1; }); return cands.length ? { cell: cands[rnd(cands.length)] } : null; }
-      case 3: { const cands = this.around(p, 6).filter(ci => !G.roadItems[ci] && ci !== p.pos && cellKind(ci) !== 4 && cellKind(ci) !== 5); return cands.length ? { cell: cands[rnd(cands.length)] } : null; }
+      case 2: { const cands = this.around(p, 6).filter(ci => { if (G.roadItems[ci] || ci === p.pos || G.npcs.some(n => n.cell === ci && n.host < 0)) return false; const x = landAt(ci) || commAt(ci); return x && x.owner && x.owner !== p.id + 1; }); return cands.length ? { cell: cands[rnd(cands.length)] } : null; }
+      case 3: { const cands = this.around(p, 6).filter(ci => !G.roadItems[ci] && !G.npcs.some(n => n.cell === ci && n.host < 0) && ci !== p.pos && cellKind(ci) !== 4 && cellKind(ci) !== 5); return cands.length ? { cell: cands[rnd(cands.length)] } : null; }
       case 4: return (!p.vehicle && rnd(4) === 0) ? {} : null;
       case 5: return (p.vehicle < 2 && rnd(4) === 0) ? {} : null;
       case 6: { let t = hated >= 0 ? G.players[hated] : null; if (!t || t.bankrupt) { const o = others(p); t = o.length ? o[rnd(o.length)] : null; } if (!t) return null; if (!view.includes(t.pos)) return null; const c = cell(t.pos); for (let i = 1; i < MAP.cells.length; i++) { const x = cell(i); if (Math.hypot(x[0] - c[0], x[1] - c[1]) > 100) continue; if (alivePlayers().some(q => q.id !== t.id && q.pos === i)) return null; const l = landAt(i) || commAt(i); if (l && l.owner === p.id + 1) return null; } return { cell: t.pos }; }
@@ -2577,7 +2583,8 @@ const UI = {
     // 格子圖示：原版以格子資料 f2 直接索引 map.mkf 24 的第 f2-1 幀（奇數＝原版四張地圖樣式、偶數＝新舞台樣式；34～36 為太空地圖的踏腳圓盤、37 以後為大型行星）
     MAP.cells.forEach((c, i) => { const f2 = c[8] || (c[5] ? c[5] * 2 - 1 : 0); if (!i || !f2 || !inView(c[0], c[1])) return; this.drawSpr(`ic${f2 - 1}`, c[0], c[1]); });
     if (this.pickMode) MAP.cells.forEach((c, i) => { if (i && this.pickMode.cands.includes(i)) this.drawSpr('sel', c[0], c[1], 0.55); });
-    Object.entries(G.roadItems).forEach(([ci, it]) => { const c = MAP.cells[+ci]; objs.push({ y: c[1], f: () => this.drawSpr(`npc${it.type}_0`, c[0], c[1]) }); });
+    // 道路道具；若同格另有 NPC（舊存檔或神明走上來），道具往右下錯開 14px 畫，兩者都看得到
+    Object.entries(G.roadItems).forEach(([ci, it]) => { const c = MAP.cells[+ci]; const sh = G.npcs.some(n => n.cell === +ci && n.host < 0) ? 14 : 0; objs.push({ y: c[1] + sh + 2, f: () => this.drawSpr(`npc${it.type}_0`, c[0] + sh, c[1] + sh) }); });
     G.lands.forEach(l => {
       if (!l.i) return; const d = LD(l); if (!inView(d[0], d[1])) return; const col = l.owner ? CHARACTERS[G.players[l.owner - 1].ch].color : null;
       objs.push({ y: d[1], f: () => {
@@ -2596,7 +2603,7 @@ const UI = {
     G.comps.forEach(k => { if (!k.i) return; const d = KD(k); if (!inView(d[0], d[1])) return; objs.push({ y: d[1], f: () => { this.drawOwned(`comp${k.i}`, d[0], d[1], k.chairman ? CHARACTERS[G.players[k.chairman - 1].ch].color : null); } }); });
     (MAP.spec || []).forEach(sp => inView(sp[0], sp[1]) && objs.push({ y: sp[1], f: () => this.drawSpr(`lm${sp[3]}`, sp[0], sp[1]) }));
     G.npcs.forEach(n => { if (n.host >= 0) return; const c = MAP.cells[n.cell]; if (!inView(c[0], c[1])) return; objs.push({ y: c[1] + 1, f: () => this.drawSpr(`npc${n.type}_${n.face || 0}`, c[0], c[1]) }); });
-    G.villains.forEach(v => { if (v.state !== 'free') return; const c = MAP.cells[v.cell]; if (!inView(c[0], c[1])) return; objs.push({ y: c[1] + 1, f: () => this.drawSpr(`vil${v.id}_${v.face || 0}`, c[0], c[1]) }); });
+    G.villains.forEach(v => { if (v.state !== 'free') return; const c = MAP.cells[v.cell]; if (!inView(c[0], c[1])) return; const sh = (G.roadItems[v.cell] || G.npcs.some(n => n.cell === v.cell && n.host < 0)) ? -12 : 0; objs.push({ y: c[1] + 1 + sh, f: () => this.drawSpr(`vil${v.id}_${v.face || 0}`, c[0] + sh, c[1] + sh) }); });
     G.players.forEach((p) => {
       if (p.hidden) return;   // 跳傘降落／送醫送監動畫期間不畫人物
       let px, py; const c = MAP.cells[p.pos];
